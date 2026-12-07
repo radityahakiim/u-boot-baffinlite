@@ -129,6 +129,14 @@ config USB_RENESAS_USBHS
 
 if USB_GADGET_DWC2_OTG
 
+config USB_GADGET_BCM_UDC_OTG_PHY
+	bool "Broadcom UDC OTG PHY"
+	help
+	  Enable the Broadcom UDC OTG physical device interface. Provides the
+	  otg_phy_init()/otg_phy_off() that dwc2_udc_otg expects on Kona SoCs.
+	  Without it those symbols come from the Exynos implementation, which
+	  dereferences pdata->phy_control -- NULL on non-Samsung boards.
+
 config USB_GADGET_DWC2_OTG_PHY
 	bool "DesignWare USB2.0 HS OTG PHY"
 	help
