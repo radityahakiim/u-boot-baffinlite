@@ -22,6 +22,15 @@ struct dwc2_plat_otg_data {
 	unsigned int    usb_phy_ctrl;
 	unsigned int    usb_flags;
 	unsigned int	usb_gusbcfg;
+/*
+ * AHB burst length for the DMA engine (a GAHBCFG_HBSTLEN_* value).
+ * A value of 0 keeps the driver default of INCR4. Some cores operate
+ * only with a specific value. Broadcom Kona requires INCR8. If you
+ * set an incorrect burst value, the DMA transfers incorrect data
+ * instead of stopping with an error. This error causes enumeration
+ * to stop during the descriptor request.
+ */
+	unsigned int	ahb_burst_len;
 	unsigned int	rx_fifo_sz;
 	unsigned int	np_tx_fifo_sz;
 	unsigned int	tx_fifo_sz;

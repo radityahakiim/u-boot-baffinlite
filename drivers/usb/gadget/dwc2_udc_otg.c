@@ -582,7 +582,16 @@ static void reconfig_usbd(struct dwc2_udc *dev)
 	       &reg->device_regs.out_endp[EP0_CON].doepctl);
 
 	/* 14. Initialize OTG Link Core.*/
-	writel(GAHBCFG_INIT, &reg->global_regs.gahbcfg);
+	{
+		u32 gahbcfg = GAHBCFG_INIT;
+
+		if (dev->pdata->ahb_burst_len) {
+			gahbcfg &= ~GAHBCFG_HBSTLEN_MASK;
+			gahbcfg |= FIELD_PREP(GAHBCFG_HBSTLEN_MASK,
+					      dev->pdata->ahb_burst_len);
+		}
+		writel(gahbcfg, &reg->global_regs.gahbcfg);
+	}
 }
 
 static void set_max_pktsize(struct dwc2_udc *dev, enum usb_device_speed speed)
