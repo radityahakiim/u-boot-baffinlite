@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * U-Boot device tree for the Samsung "baffinlite" board (GT-I9060,
+ * Galaxy Grand Neo), Broadcom BCM23550.
+ *
+ * Deliberately minimal. U-Boot is chainloaded from S-Boot, which has already
+ * brought up DDR, the PLLs and the PMIC, so this tree describes only what
+ * U-Boot itself touches. The full board description lives in the Linux tree
+ * (linux-for-baffinlite's bcm23550-baffinlite.dts); nodes here use the same
+ * compatibles so the two stay interchangeable where they overlap.
+ */
+
+/dts-v1/;
+
+#include "bcm23550.dtsi"
+
+/ {
+	model = "Samsung Baffinlite (BCM23550) rev02";
+	compatible = "samsung,baffinlite", "brcm,bcm23550";
+
+	chosen {
+		/*
+		 * Video first: it is the console that exists unconditionally,
+		 * because S-Boot leaves the panel scanning out and simplefb
+		 * just draws into it. Serial is listed too and costs nothing
+		 * when no cable is attached -- see &uartb3 below for how to
+		 * actually reach it.
+		 *
+		 * CONFIG_CONSOLE_MUX makes both live at once, so output goes to
+		 * the panel whether or not a jig is plugged in.
+		 */
+		/*
+		 * No stdout-path. It named serial2, which is now disabled --
+		 * pointing the pre-relocation console at a device that will
+		 * not probe. PRE_CONSOLE_BUFFER catches everything printed
+		 * before vidconsole exists and replays it onto the panel, so
+		 * nothing is lost by having no early console at all.
+		 *
+		 * Restore this alongside &uartb3 status="okay" when using a jig.
+		 */
+
+	};
+
+	aliases {
+		/* Pin the numbering the Linux side already uses: ttyS2. */
+		serial0 = &uartb;
+		serial1 = &uartb2;
+		serial2 = &uartb3;
+		mmc0 = &sdio2;
+		mmc1 = &sdio1;
+	};
+
+	/*
+	 * 994 MiB, from the PARAM partition's mem=994M -- not the 512 MiB a
+	 * generic BCM23550 reference design carries.
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x3e200000>;
+	};
+
+	/*
+	 * The framebuffer S-Boot is still scanning out via AXIPV. U-Boot's
+	 * simplefb driver draws into it exactly as Linux's does; the region is
+	 * also excluded from relocation by board_get_usable_ram_top().
+	 */
+	framebuffer@9e980000 {
+		compatible = "simple-framebuffer";
+		reg = <0x9e980000 0x177000>;
+		width = <480>;
+		height = <800>;
+		stride = <1920>;
+		/*
+		 * x8b8g8r8, NOT a8r8g8b8 -- the panel is BGR.
+		 *
+		 * Measured, not assumed: three marker stripes written straight
+		 * to this buffer as 0x00ff0000 / 0x0000ff00 / 0x000000ff came
+		 * back as blue / green / red. Red and blue exchanged with green
+		 * unmoved is channel-order reversal and nothing else.
+		 *
+		 * The Linux device tree says a8r8g8b8 too and is wrong in the
+		 * same way; it has simply never mattered there, because fbcon
+		 * is white-on-black and white is symmetric under an R/B swap.
+		 */
+		format = "x8r8g8b8";
+		/*
+		 * rot MUST be present, even though zero is the sensible default.
+		 *
+		 * simple_video_probe() does:
+		 *     u32 rot;                              (uninitialised)
+		 *     ofnode_read_u32(node, "rot", &rot);   (return ignored)
+		 *     uc_priv->rot = rot;
+		 *
+		 * and ofnode_read_u32_index() returns -EINVAL WITHOUT writing
+		 * *outp when the property is missing. So rot picks up whatever
+		 * was on the stack. video_post_probe() then builds the console
+		 * driver name with snprintf("vidconsole%d", priv->rot), gets
+		 * something no driver matches, and device_bind_driver() fails
+		 * with -ENOENT -- reported as
+		 *   "Failed to probe video device 'framebuffer@9e980000' (ret=-2)"
+		 * which says nothing about rotation.
+		 */
+		rot = <0>;
+	};
+};
+
+/*
+ * eMMC -- the device S-Boot booted from, so its clocks are already running.
+ * Same node the Linux DT enables; sdhci-bcm-kona and U-Boot's kona-sdhci
+ * bind to the same compatible.
+ */
+&sdio2 {
+	status = "okay";
+	bus-width = <8>;
+	non-removable;
+	max-frequency = <52000000>;
+};
+
+/*
+ * SD slot (mmc1). Enabled, and it works -- but only because of two fixes
+ * outside this file. Without either one, this node breaks the boot.
+ *
+ * 1. THE AHB BUS GATE. The first version of this node HUNG THE BOARD: eMMC
+ *    completed its probe, then this controller entered kona_sdhci_probe() and
+ *    never came back, stopping U-Boot before video and console, silently.
+ *    S-Boot has no reason to touch sdio1, so its AHB bus clock was still
+ *    gated -- the second gate in the same SDIOn_CLKGATE register as the
+ *    peripheral clock (bits 16/0/1 versus 18/2/3), the trap the Linux port
+ *    hit four times. Reading a Kona peripheral whose bus clock is gated does
+ *    not return garbage and does not abort: it hangs the bus, so the timeouts
+ *    in init_kona_mmc_core() are never evaluated. Fixed by sdio1_ahb_clk in
+ *    arch/arm/cpu/armv7/bcm235xx/clk-bcm235xx.c, which clk_sdio_enable()
+ *    turns on before the peripheral clock.
+ *
+ * 2. THE CARD'S POWER RAILS. With the clock fixed the host registers, and
+ *    then the card answers nothing: "Card did not respond to voltage select!
+ *    : -110". S-Boot boots from eMMC and never powers the slot. The card
+ *    needs sdldo (vdd_sdio) and sdxldo (vdd_sdxc) -- the Linux DT's
+ *    vmmc-supply/vqmmc-supply -- and U-Boot has no regulator driver for
+ *    them, so baffinlite_pmic_enable_sd() (board/samsung/baffinlite/pmic.c)
+ *    sets both to 2.9 V from board_init(), before initr_mmc() probes.
+ */
+&sdio1 {
+	status = "okay";
+	max-frequency = <48000000>;
+};
+
+/*
+ * BACKUP CONSOLE -- the UART that is actually reachable on this board.
+ *
+ * There are three UARTs and only one of them goes anywhere useful:
+ *
+ *   uartb  (0x3e000000)  S-Boot's own console. Not wired out. The w1d
+ *                        reference board used this address, which is why
+ *                        copying its config verbatim gets you a UART that
+ *                        prints into a void.
+ *   uartb2 (0x3e001000)  unused.
+ *   uartb3 (0x3e002000)  ttyS2 -- the one the vendor cmdline uses
+ *                        (console=ttyS2) and the one muxed to the micro-USB
+ *                        D+/D- pins.
+ *
+ * Reaching it needs a MUIC jig (FSA9485 on this rev02 board; the RT8973 in
+ * the vendor board file is rev00 only): a 619 kOhm resistor on the ID pin
+ * puts the MUIC in JIG_UART_OFF mode, after which a 3.3 V USB-TTL adapter on
+ * D+/D- gives a real serial console. That is the recovery path when the video
+ * console has not come up yet and the USB gadget has not either -- i.e. when
+ * U-Boot dies early enough that nothing else can report it.
+ *
+ * clock-frequency rather than a clocks phandle: U-Boot has no DM clock driver
+ * for the Kona CCUs (only the legacy clk_bsc_enable() interface), so the rate
+ * has to be stated. 13 MHz is what the w1d board used for the same IP.
+ */
+&uartb3 {
+	/*
+	 * DISABLED BY DEFAULT, and that is what makes the panel work.
+	 *
+	 * console_init_r()'s device scan prefers gd->cur_serial_dev over
+	 * everything else:
+	 *
+	 *     if ((dev->flags & DEV_FLAGS_OUTPUT) &&
+	 *         (dev->priv == gd->cur_serial_dev || !outputdev))
+	 *             outputdev = dev;
+	 *
+	 * So the moment a serial device probes it becomes THE console, and
+	 * vidconsole is dropped -- even though nothing on this board is
+	 * listening to that UART. S-Boot's console is uartb; uartb3 is a
+	 * different UART that nothing has clocked, and U-Boot has no Kona
+	 * clock driver to fix that. The result is a black panel that looks
+	 * identical to a hang.
+	 *
+	 * The driver is still compiled in. To use the FSA9485 619 kOhm jig,
+	 * flip this one line to "okay" and rebuild:
+	 */
+	status = "disabled";
+	clock-frequency = <13000000>;
+};
